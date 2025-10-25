@@ -1,0 +1,5 @@
+name=Ed, Edd & Eddy Theme
+description=The cul-de-sac crew theme
+version=1.0
+author=UltimateFlipper
+category=Cartoon
