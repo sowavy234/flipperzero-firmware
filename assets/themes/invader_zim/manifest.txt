@@ -1,0 +1,5 @@
+name=Invader Zim Theme
+description=Zim's evil theme for Flipper Zero
+version=1.0
+author=UltimateFlipper
+category=Cartoon

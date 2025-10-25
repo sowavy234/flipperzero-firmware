@@ -1,0 +1,5 @@
+name=Kids Next Door Theme
+description=KND operative theme
+version=1.0
+author=UltimateFlipper
+category=Cartoon
