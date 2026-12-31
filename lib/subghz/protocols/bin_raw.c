@@ -16,6 +16,7 @@
 //change very carefully, RAM ends at the most inopportune moment
 #define BIN_RAW_BUF_RAW_SIZE  2048
 #define BIN_RAW_BUF_DATA_SIZE 512
+#define BIN_RAW_UPLOAD_SIZE   (BIN_RAW_BUF_DATA_SIZE * 5)
 
 #define BIN_RAW_THRESHOLD_RSSI     -85.0f
 #define BIN_RAW_DELTA_RSSI         7.0f
@@ -143,9 +144,9 @@ void* subghz_protocol_encoder_bin_raw_alloc(SubGhzEnvironment* environment) {
     instance->generic.protocol_name = instance->base.protocol->name;
 
     instance->encoder.repeat = 10;
-    instance->encoder.size_upload = BIN_RAW_BUF_DATA_SIZE * 5;
-    instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
-    instance->data = malloc(instance->encoder.size_upload * sizeof(uint8_t));
+    instance->encoder.size_upload = BIN_RAW_UPLOAD_SIZE;
+    instance->encoder.upload = malloc(BIN_RAW_UPLOAD_SIZE * sizeof(LevelDuration));
+    instance->data = malloc(BIN_RAW_UPLOAD_SIZE * sizeof(uint8_t));
     memset(instance->data_markup, 0x00, BIN_RAW_MAX_MARKUP_COUNT * sizeof(BinRAW_Markup));
     instance->encoder.is_running = false;
     return instance;
@@ -208,11 +209,26 @@ static bool subghz_protocol_encoder_bin_raw_get_upload(SubGhzProtocolEncoderBinR
     bin_raw_debug_tag(
         TAG, "Maximum levels encoded in upload %zu\r\n", instance->encoder.size_upload);
 #endif
+    // One upload entry per run of equal bits: a crafted file can need more than fit
+    size_t level_count = 1;
+    for(uint16_t y = 1; y < ind; y++) {
+        if(subghz_protocol_blocks_get_bit_array(instance->data, y) !=
+           subghz_protocol_blocks_get_bit_array(instance->data, y - 1)) {
+            level_count++;
+        }
+    }
+    if(level_count > BIN_RAW_UPLOAD_SIZE) {
+        FURI_LOG_E(TAG, "Signal does not fit the upload buffer");
+        return false;
+    }
+
+    // size_upload holds the length of the previous upload, the buffer is always BIN_RAW_UPLOAD_SIZE
+    instance->encoder.front = 0;
     instance->encoder.size_upload = subghz_protocol_blocks_get_upload_from_bit_array(
         instance->data,
         ind,
         instance->encoder.upload,
-        instance->encoder.size_upload,
+        BIN_RAW_UPLOAD_SIZE,
         instance->te,
         SubGhzProtocolBlockAlignBitLeft);
 
@@ -314,9 +330,10 @@ SubGhzProtocolStatus
             flipper_format, "Repeat", (uint32_t*)&instance->encoder.repeat, 1);
 
         if(!subghz_protocol_encoder_bin_raw_get_upload(instance)) {
-            break;
             res = SubGhzProtocolStatusErrorEncoderGetUpload;
+            break;
         }
+
         instance->encoder.is_running = true;
 
         res = SubGhzProtocolStatusOk;
@@ -454,7 +471,7 @@ static bool
 
     //sort by number of occurrences
     bool swap = true;
-    while(swap) {
+    while(swap) { //-V1044
         swap = false;
         for(size_t i = 1; i < BIN_RAW_SEARCH_CLASSES; i++) {
             if(classes[i].count > classes[i - 1].count) {
@@ -570,7 +587,7 @@ static bool
                 bit_count = 0;
 
                 if(data_markup_ind == BIN_RAW_MAX_MARKUP_COUNT) break;
-                ind &= 0xFFFFFFF8; //jump to the pre whole byte
+                ind &= 0xFFFFFFF8; //jump to the pre whole byte //-V784
             }
         } while(gap_ind != 0);
         if((data_markup_ind != BIN_RAW_MAX_MARKUP_COUNT) && (ind != 0)) {

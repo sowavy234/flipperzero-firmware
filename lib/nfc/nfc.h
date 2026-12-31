@@ -72,7 +72,8 @@ typedef enum {
     NfcCommandContinue, /**< Continue operation normally. */
     NfcCommandReset, /**< Reset the current state. */
     NfcCommandStop, /**< Stop the current operation. */
-    NfcCommandSleep, /**< Switch Nfc hardware to low-power mode. */
+    NfcCommandSleep, /**< Listener: return to IDLE (ISO14443-A: REQA or WUPA wakes it). */
+    NfcCommandHalt, /**< Listener: enter HALT (ISO14443-A: only WUPA wakes it). */
 } NfcCommand;
 
 /**
@@ -379,6 +380,24 @@ NfcError nfc_felica_listener_set_sensf_res_data(
  * @returns NfcErrorNone on success, any other error code on failure.
  */
 NfcError nfc_iso15693_listener_tx_sof(Nfc* instance);
+
+/**
+ * @brief Start the timer used for manual FeliCa collision resolution in listener mode.
+ * 
+ * This blocks TX until the desired Time Slot, and should be called as soon as the listener
+ * determines that a collision resolution needs to be handled manually.
+ *
+ * @param[in, out] instance instance pointer to the instance to be configured.
+ * @param[in] target_time_slot Target Time Slot number. Should be a value within the range of 0-15 (double-inclusive).
+ */
+void nfc_felica_listener_timer_anticol_start(Nfc* instance, uint8_t target_time_slot);
+
+/**
+ * @brief Cancel the timer used for manual FeliCa collision resolution in listener mode.
+ * 
+ * @param[in, out] instance instance pointer to the instance to be configured.
+ */
+void nfc_felica_listener_timer_anticol_stop(Nfc* instance);
 
 #ifdef __cplusplus
 }

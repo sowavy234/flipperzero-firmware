@@ -42,7 +42,13 @@ static Iso14443_3aError iso14443_3a_poller_standard_frame_exchange(
             break;
         }
 
+        if(bit_buffer_get_capacity_bytes(rx_buffer) <
+           bit_buffer_get_size_bytes(instance->rx_buffer)) {
+            ret = Iso14443_3aErrorBufferOverflow;
+            break;
+        }
         bit_buffer_copy(rx_buffer, instance->rx_buffer);
+
         if(!iso14443_crc_check(Iso14443CrcTypeA, instance->rx_buffer)) {
             ret = Iso14443_3aErrorWrongCrc;
             break;
@@ -206,8 +212,18 @@ Iso14443_3aError
                     &instance->col_res.sel_resp,
                     sizeof(instance->col_res.sel_resp));
                 FURI_LOG_T(TAG, "Sel resp: %02X", instance->col_res.sel_resp.sak);
-                if(instance->col_res.sel_req.nfcid[0] == ISO14443_3A_POLLER_SDD_CL) {
-                    // Copy part of UID
+                // The SAK cascade bit is the authority on UID completeness, not the first
+                // UID byte: a real 4-byte UID can begin with the 0x88 cascade tag value
+                // (non-compliant, but seen on some MIFARE Classic / magic cards).
+                if(instance->col_res.sel_resp.sak & ISO14443_3A_POLLER_SAK_CASCADE_BIT) {
+                    if((instance->col_res.cascade_level >= ISO14443_3A_POLLER_MAX_CASCADE_LEVEL) ||
+                       (instance->data->uid_len + 3U > ISO14443_3A_MAX_UID_SIZE)) {
+                        FURI_LOG_E(TAG, "Too many cascade levels");
+                        instance->state = Iso14443_3aPollerStateColResFailed;
+                        ret = Iso14443_3aErrorColResFailed;
+                        break;
+                    }
+                    // UID incomplete: keep the 3 bytes after the cascade tag
                     memcpy(
                         &instance->data->uid[instance->data->uid_len],
                         &instance->col_res.sel_req.nfcid[1],
@@ -216,6 +232,12 @@ Iso14443_3aError
                     instance->col_res.cascade_level++;
                     instance->col_res.state = Iso14443_3aPollerColResStateStateNewCascade;
                 } else {
+                    if(instance->data->uid_len + 4U > ISO14443_3A_MAX_UID_SIZE) {
+                        FURI_LOG_E(TAG, "UID too long");
+                        instance->state = Iso14443_3aPollerStateColResFailed;
+                        ret = Iso14443_3aErrorColResFailed;
+                        break;
+                    }
                     FURI_LOG_T(TAG, "Col resolution complete");
                     instance->data->sak = instance->col_res.sel_resp.sak;
                     memcpy(

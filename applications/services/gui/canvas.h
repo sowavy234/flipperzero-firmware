@@ -84,6 +84,22 @@ typedef enum {
 /** Canvas anonymous structure */
 typedef struct Canvas Canvas;
 
+/** Get canvas buffer.
+ *
+ * @param      canvas  Canvas instance
+ *
+ * @return     pointer to buffer
+ */
+uint8_t* canvas_get_buffer(Canvas* canvas);
+
+/** Get canvas buffer size.
+ *
+ * @param      canvas  Canvas instance
+ *
+ * @return     size of canvas in bytes
+ */
+size_t canvas_get_buffer_size(const Canvas* canvas);
+
 /** Reset canvas drawing tools configuration
  *
  * @param      canvas  Canvas instance
@@ -286,6 +302,25 @@ void canvas_draw_xbm(
     size_t width,
     size_t height,
     const uint8_t* bitmap);
+
+/** Draw rotated XBM bitmap
+ *
+ * @param      canvas       Canvas instance
+ * @param      x            x coordinate
+ * @param      y            y coordinate
+ * @param[in]  width        bitmap width
+ * @param[in]  height       bitmap height
+ * @param[in]  rotation     bitmap rotation
+ * @param      bitmap_data  pointer to XBM bitmap data
+ */
+void canvas_draw_xbm_ex(
+    Canvas* canvas,
+    int32_t x,
+    int32_t y,
+    size_t width,
+    size_t height,
+    IconRotation rotation,
+    const uint8_t* bitmap_data);
 
 /** Draw dot at x,y
  *

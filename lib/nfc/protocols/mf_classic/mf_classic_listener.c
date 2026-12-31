@@ -12,6 +12,11 @@
 
 #define MF_CLASSIC_MAX_BUFF_SIZE (64)
 
+// No MIFARE Classic command is 8 bits or shorter
+#define MF_CLASSIC_LISTENER_SHORT_FRAME_MAX_BITS (8)
+#define MF_CLASSIC_LISTENER_REQA                 (0x26)
+#define MF_CLASSIC_LISTENER_WUPA                 (0x52)
+
 typedef MfClassicListenerCommand (
     *MfClassicListenerCommandHandler)(MfClassicListener* instance, BitBuffer* buf);
 
@@ -19,7 +24,7 @@ typedef struct {
     uint8_t cmd_start_byte;
     size_t cmd_len_bits;
     size_t command_num;
-    MfClassicListenerCommandHandler* handler;
+    const MfClassicListenerCommandHandler* handler;
 } MfClassicListenerCmd;
 
 static void mf_classic_listener_prepare_emulation(MfClassicListener* instance) {
@@ -46,7 +51,7 @@ static MfClassicListenerCommand
     MfClassicListenerCommand command = MfClassicListenerCommandNack;
 
     if(bit_buffer_get_byte(buff, 1) == MF_CLASSIC_CMD_HALT_LSB) {
-        command = MfClassicListenerCommandSleep;
+        command = MfClassicListenerCommandHalt;
     }
 
     return command;
@@ -157,14 +162,17 @@ static MfClassicListenerCommand
         uint32_t nt_num =
             bit_lib_bytes_to_num_be(instance->auth_context.nt.data, sizeof(MfClassicNt));
         uint32_t secret_poller = ar_num ^ crypto1_word(instance->crypto, 0, 0);
-        if(secret_poller != prng_successor(nt_num, 64)) {
+        if(secret_poller != crypto1_prng_successor(nt_num, 64)) {
             FURI_LOG_T(
-                TAG, "Wrong reader key: %08lX != %08lX", secret_poller, prng_successor(nt_num, 64));
+                TAG,
+                "Wrong reader key: %08lX != %08lX",
+                secret_poller,
+                crypto1_prng_successor(nt_num, 64));
             command = MfClassicListenerCommandSleep;
             break;
         }
 
-        uint32_t at_num = prng_successor(nt_num, 96);
+        uint32_t at_num = crypto1_prng_successor(nt_num, 96);
         bit_lib_num_to_bytes_be(at_num, sizeof(uint32_t), instance->auth_context.at.data);
         bit_buffer_copy_bytes(
             instance->tx_plain_buffer, instance->auth_context.at.data, sizeof(MfClassicAr));
@@ -438,42 +446,42 @@ static MfClassicListenerCommand
     return command;
 }
 
-static MfClassicListenerCommandHandler mf_classic_listener_halt_handlers[] = {
+static const MfClassicListenerCommandHandler mf_classic_listener_halt_handlers[] = {
     mf_classic_listener_halt_handler,
 };
 
-static MfClassicListenerCommandHandler mf_classic_listener_auth_key_a_handlers[] = {
+static const MfClassicListenerCommandHandler mf_classic_listener_auth_key_a_handlers[] = {
     mf_classic_listener_auth_key_a_handler,
     mf_classic_listener_auth_second_part_handler,
 };
 
-static MfClassicListenerCommandHandler mf_classic_listener_auth_key_b_handlers[] = {
+static const MfClassicListenerCommandHandler mf_classic_listener_auth_key_b_handlers[] = {
     mf_classic_listener_auth_key_b_handler,
     mf_classic_listener_auth_second_part_handler,
 };
 
-static MfClassicListenerCommandHandler mf_classic_listener_read_block_handlers[] = {
+static const MfClassicListenerCommandHandler mf_classic_listener_read_block_handlers[] = {
     mf_classic_listener_read_block_handler,
 };
 
-static MfClassicListenerCommandHandler mf_classic_listener_write_block_handlers[] = {
+static const MfClassicListenerCommandHandler mf_classic_listener_write_block_handlers[] = {
     mf_classic_listener_write_block_first_part_handler,
     mf_classic_listener_write_block_second_part_handler,
 };
 
-static MfClassicListenerCommandHandler mf_classic_listener_value_dec_handlers[] = {
+static const MfClassicListenerCommandHandler mf_classic_listener_value_dec_handlers[] = {
     mf_classic_listener_value_dec_handler,
     mf_classic_listener_value_data_receive_handler,
     mf_classic_listener_value_transfer_handler,
 };
 
-static MfClassicListenerCommandHandler mf_classic_listener_value_inc_handlers[] = {
+static const MfClassicListenerCommandHandler mf_classic_listener_value_inc_handlers[] = {
     mf_classic_listener_value_inc_handler,
     mf_classic_listener_value_data_receive_handler,
     mf_classic_listener_value_transfer_handler,
 };
 
-static MfClassicListenerCommandHandler mf_classic_listener_value_restore_handlers[] = {
+static const MfClassicListenerCommandHandler mf_classic_listener_value_restore_handlers[] = {
     mf_classic_listener_value_restore_handler,
     mf_classic_listener_value_data_receive_handler,
     mf_classic_listener_value_transfer_handler,
@@ -487,7 +495,7 @@ static const MfClassicListenerCmd mf_classic_listener_cmd_handlers[] = {
         .handler = mf_classic_listener_halt_handlers,
     },
     {
-        // This crutch is necessary since some devices (like Pixel) send 15-bit "HALT" command ...
+        // Some devices (like Pixel) send a 15-bit "HALT": answer it with silence (IDLE), not NACK
         .cmd_start_byte = MF_CLASSIC_CMD_HALT_MSB,
         .cmd_len_bits = 15,
         .command_num = COUNT_OF(mf_classic_listener_halt_handlers),
@@ -551,6 +559,39 @@ static void mf_classic_listener_send_short_frame(MfClassicListener* instance, ui
     iso14443_3a_listener_tx_with_custom_parity(instance->iso14443_3a_listener, tx_buffer);
 }
 
+// Hardware anticollision is off while selected: REQA/WUPA and probe frames reach us
+static NfcCommand
+    mf_classic_listener_short_frame_handler(MfClassicListener* instance, const BitBuffer* buff) {
+    NfcCommand command = NfcCommandReset;
+
+    const bool is_7_bit = (bit_buffer_get_size(buff) == 7);
+    const uint8_t cmd = bit_buffer_get_byte(buff, 0) & 0x7F;
+    const bool is_req = is_7_bit &&
+                        ((cmd == MF_CLASSIC_LISTENER_REQA) || (cmd == MF_CLASSIC_LISTENER_WUPA));
+
+    if(is_7_bit && (cmd == MF_CLASSIC_CMD_HALT_MSB)) {
+        mf_classic_listener_reset_state(instance);
+        instance->state = MfClassicListenerStateProbe;
+    } else if(instance->state == MfClassicListenerStateProbe) {
+        if(is_req) {
+            const uint8_t* atqa = instance->data->iso14443_3a_data->atqa;
+            bit_buffer_copy_bytes(instance->tx_plain_buffer, atqa, 2);
+            // RF pause after the ATQA resets a real chip, so it misses the probe SELECT: go IDLE.
+            // On a TX error stay in the probe, so the reader's retried REQA gets the ATQA
+            if(iso14443_3a_listener_tx(instance->iso14443_3a_listener, instance->tx_plain_buffer) ==
+               Iso14443_3aErrorNone) {
+                mf_classic_listener_reset_state(instance);
+                command = NfcCommandSleep;
+            }
+        }
+    } else {
+        mf_classic_listener_reset_state(instance);
+        command = NfcCommandSleep;
+    }
+
+    return command;
+}
+
 NfcCommand mf_classic_listener_run(NfcGenericEvent event, void* context) {
     furi_assert(context);
     furi_assert(event.event_data);
@@ -567,12 +608,25 @@ NfcCommand mf_classic_listener_run(NfcGenericEvent event, void* context) {
     } else if(
         (iso3_event->type == Iso14443_3aListenerEventTypeReceivedData) ||
         (iso3_event->type == Iso14443_3aListenerEventTypeReceivedStandardFrame)) {
+        if(bit_buffer_get_size(iso3_event->data->buffer) <=
+           MF_CLASSIC_LISTENER_SHORT_FRAME_MAX_BITS) {
+            return mf_classic_listener_short_frame_handler(instance, iso3_event->data->buffer);
+        }
+        if(instance->state == MfClassicListenerStateProbe) {
+            // A frame over 8 bits ends the probe: IDLE, no reply
+            mf_classic_listener_reset_state(instance);
+            return NfcCommandSleep;
+        }
+
+        // Only a decrypted frame can bring a valid CRC: the 3A layer takes a plain HLTA
+        bool crc_valid = false;
         if(instance->comm_state == MfClassicListenerCommStateEncrypted) {
             if(instance->state == MfClassicListenerStateAuthComplete) {
                 crypto1_decrypt(
                     instance->crypto, iso3_event->data->buffer, instance->rx_plain_buffer);
                 rx_buffer_plain = instance->rx_plain_buffer;
-                if(iso14443_crc_check(Iso14443CrcTypeA, rx_buffer_plain)) {
+                crc_valid = iso14443_crc_check(Iso14443CrcTypeA, rx_buffer_plain);
+                if(crc_valid) {
                     iso14443_crc_trim(rx_buffer_plain);
                 }
             } else {
@@ -622,9 +676,18 @@ NfcCommand mf_classic_listener_run(NfcGenericEvent event, void* context) {
         } else if(mfc_command == MfClassicListenerCommandSleep) {
             mf_classic_listener_reset_state(instance);
             command = NfcCommandSleep;
+        } else if(mfc_command == MfClassicListenerCommandHalt) {
+            mf_classic_listener_reset_state(instance);
+            // A real chip takes a HALT without a valid CRC (15-bit, CRC-less) as junk: IDLE
+            command = crc_valid ? NfcCommandHalt : NfcCommandSleep;
         }
     } else if(iso3_event->type == Iso14443_3aListenerEventTypeHalted) {
+        // Authed, mid-command or mid-probe a real chip rejects a plain HLTA: IDLE, not HALT
+        const bool busy = (instance->state != MfClassicListenerStateIdle) ||
+                          instance->cmd_in_progress ||
+                          (instance->comm_state == MfClassicListenerCommStateEncrypted);
         mf_classic_listener_reset_state(instance);
+        command = busy ? NfcCommandSleep : NfcCommandHalt;
     }
 
     return command;
